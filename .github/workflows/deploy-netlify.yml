@@ -1,0 +1,53 @@
+name: Deploy QA Desk to Netlify
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: netlify-production
+  cancel-in-progress: false
+
+jobs:
+  production:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Check production files
+        run: |
+          test -s dist/index.html
+          test -n "$(find dist/assets -name '*.js' -type f -size +0c -print -quit)"
+      - name: Publish verified build
+        id: publish
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+          NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
+        run: |
+          : "${NETLIFY_AUTH_TOKEN:?Missing NETLIFY_AUTH_TOKEN}"
+          : "${NETLIFY_SITE_ID:?Missing NETLIFY_SITE_ID}"
+          result=$(npx --no-install netlify deploy --dir=dist --prod --no-build --site="$NETLIFY_SITE_ID" --json)
+          url=$(jq -er 'select(.site_id == env.NETLIFY_SITE_ID and .deploy_id) | .url | select(test("^https?://[^[:space:]]+$"))' <<< "$result")
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Production URL $url"
+      - name: Verify live site
+        env:
+          URL: ${{ steps.publish.outputs.url }}
+        run: |
+          curl --fail --silent --show-error --location --max-time 20 --retry 6 --retry-all-errors --retry-delay 5 "$URL" -o "$RUNNER_TEMP/live.html"
+          grep -q 'id="root"' "$RUNNER_TEMP/live.html"
+          echo "Verified production site $URL" >> "$GITHUB_STEP_SUMMARY"
